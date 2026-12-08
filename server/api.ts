@@ -22,6 +22,7 @@ export interface ApiContext {
             sha?: string;
             sessionId?: string;
             provisional?: boolean;
+            requestId?: string;
         },
     ) => void;
     dispatch: (message: string) => Promise<void>;

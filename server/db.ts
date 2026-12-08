@@ -1667,6 +1667,17 @@ export class ArgusStore {
         prs.removePr(this.#db, canonical);
     }
 
+    queueReview(
+        canonical: string,
+        mode: Parameters<typeof prs.queueReview>[2],
+    ) {
+        return prs.queueReview(this.#db, canonical, mode);
+    }
+
+    releaseReview(canonical: string, requestId: string, reason?: string): void {
+        prs.releaseReview(this.#db, canonical, requestId, reason);
+    }
+
     issueAutomaticReviewToken(canonical: string, nowMs = Date.now()): string {
         return prs.issueAutomaticReviewToken(this.#db, canonical, nowMs);
     }
@@ -1697,6 +1708,7 @@ export class ArgusStore {
             sha?: string;
             sessionId?: string;
             provisional?: boolean;
+            requestId?: string;
         },
     ): void {
         prs.recordReview(this.#db, canonical, opts);

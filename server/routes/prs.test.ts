@@ -289,11 +289,16 @@ describe("server/routes/prs", () => {
                     prompts.at(-1) ?? "",
                 )?.[1];
                 assert.ok(token);
+                const requestId = /"requestId":"([^"]+)"/.exec(
+                    prompts.at(-1) ?? "",
+                )?.[1];
+                assert.ok(requestId);
                 assert.equal(
                     (
                         await post("/api/pr/record-review", {
                             canonical,
                             token,
+                            requestId,
                             release: true,
                         })
                     ).status,
@@ -485,16 +490,77 @@ describe("server/routes/prs", () => {
                 prompts.at(-1) ?? "",
             )?.[1];
             assert.ok(releaseToken);
+            const releaseRequestId = /"requestId":"([^"]+)"/.exec(
+                prompts.at(-1) ?? "",
+            )?.[1];
+            assert.ok(releaseRequestId);
             assert.equal((await verdict("approved")).status, 403);
             recorded.length = 0;
             const released = await post("/api/pr/record-review", {
                 canonical,
                 token: releaseToken,
+                requestId: releaseRequestId,
                 release: true,
             });
             assert.equal(released.status, 200);
             assert.equal(recorded.length, 0, "a release records no verdict");
             assert.equal((await verdict("approved")).status, 200);
+
+            // A completed Delegate release must not clear a later interactive request.
+            await post("/api/pr/review", { canonical, mode: "delegate" });
+            const oldPrompt = prompts.at(-1) ?? "";
+            const oldToken = /"token":"([^"]+)"/.exec(oldPrompt)?.[1];
+            const oldRequestId = /"requestId":"([^"]+)"/.exec(oldPrompt)?.[1];
+            assert.ok(oldToken && oldRequestId);
+            assert.equal(
+                (
+                    await post("/api/pr/record-review", {
+                        canonical,
+                        token: oldToken,
+                        requestId: oldRequestId,
+                        verdict: "waiting",
+                        provisional: true,
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
+            assert.equal(
+                (await post("/api/pr/review", { canonical, mode: "with-me" }))
+                    .status,
+                200,
+            );
+            const interactiveRequestId = /"requestId":"([^"]+)"/.exec(
+                prompts.at(-1) ?? "",
+            )?.[1];
+            assert.ok(interactiveRequestId);
+            for (let i = 0; i < 2; i++) {
+                assert.equal(
+                    (
+                        await post("/api/pr/record-review", {
+                            canonical,
+                            token: oldToken,
+                            requestId: oldRequestId,
+                            release: true,
+                        })
+                    ).status,
+                    200,
+                );
+                assert.equal(store.getPr(canonical)?.reviewQueued, true);
+            }
+            const completedCount = store.getPr(canonical)?.reviewCount;
+            assert.equal(
+                (
+                    await post("/api/pr/record-review", {
+                        canonical,
+                        requestId: interactiveRequestId,
+                        release: true,
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
+            assert.equal(store.getPr(canonical)?.reviewCount, completedCount);
 
             // A failed dispatch revokes its own token only.
             const keep = store.issueAutomaticReviewToken(canonical);

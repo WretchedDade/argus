@@ -112,15 +112,12 @@ export function prRoutes(ctx: ApiContext) {
                         { error: "canonical required / not found" },
                         400,
                     );
-                if (pr.reviewQueued)
-                    return c.json({ error: "Review already queued." }, 409);
                 const mode = body.mode;
                 const lane = mode === "for-me" ? "quick" : "review";
-                const token =
-                    mode === "delegate"
-                        ? ctx.store.issueAutomaticReviewToken(pr.canonical)
-                        : null;
-                ctx.store.appendEvent(pr.canonical, "review_queued", { mode });
+                const queued = ctx.store.queueReview(pr.canonical, mode);
+                if (!queued)
+                    return c.json({ error: "Review already queued." }, 409);
+                const { requestId, token } = queued;
                 try {
                     await ctx.dispatch(
                         token
@@ -129,11 +126,13 @@ export function prRoutes(ctx: ApiContext) {
                                   ctx.getConfig().reviewSkillName,
                                   token,
                                   ctx.getConfig().reviewModels,
+                                  requestId,
                               )
                             : reviewPrompt(
                                   { ...pr, lane },
                                   ctx.getConfig().reviewSkillName,
                                   ctx.getConfig().reviewModels,
+                                  requestId,
                               ),
                     );
                     if (mode !== "delegate")
@@ -144,12 +143,10 @@ export function prRoutes(ctx: ApiContext) {
                             pr.canonical,
                             token,
                         );
-                    ctx.store.appendEvent(
+                    ctx.store.releaseReview(
                         pr.canonical,
-                        "review_queue_cleared",
-                        {
-                            reason: "dispatch_failed",
-                        },
+                        requestId,
+                        "dispatch_failed",
                     );
                     throw error;
                 }
@@ -167,6 +164,7 @@ export function prRoutes(ctx: ApiContext) {
                         token: z.string().optional(),
                         release: z.boolean().optional(),
                         provisional: z.boolean().optional(),
+                        requestId: z.string().optional(),
                     })
                     .refine(
                         (body) =>
@@ -182,13 +180,8 @@ export function prRoutes(ctx: ApiContext) {
                             body.canonical,
                             body.token,
                         );
-                    ctx.store.appendEvent(
-                        body.canonical,
-                        "review_queue_cleared",
-                        {
-                            reason: "released",
-                        },
-                    );
+                    if (body.requestId)
+                        ctx.store.releaseReview(body.canonical, body.requestId);
                 } else {
                     if (
                         !ctx.store.checkVerdictAllowed(
@@ -208,6 +201,7 @@ export function prRoutes(ctx: ApiContext) {
                         sha: body.sha,
                         sessionId: body.sessionId,
                         provisional: body.provisional,
+                        requestId: body.requestId,
                     });
                 }
                 return c.json({ ok: true });

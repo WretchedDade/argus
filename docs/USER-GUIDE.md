@@ -93,6 +93,12 @@ The board's **Review for me**, **Review with me**, and **Delegate** buttons disp
 
 After you request a review, the PR shows **Queued** and its review buttons are disabled. This status stays after navigation or reload. The buttons become available when the review records a verdict or provisional findings, or releases the request. A failed request also clears the status so you can try again. Queuing a review does not change your vote or completed-review count.
 
+Interactive review prompts include a release command. If you stop a review
+without a vote, the review session runs it without recording a verdict. If the
+session stops unexpectedly, run that same command from its kickoff prompt in
+PowerShell to clear the queued status. Keep its `requestId` unchanged so an old
+release cannot clear a later review.
+
 No mode runs local tests, builds, linters, or typechecks. The PR build runs them. Merge validations and policies do not affect the review verdict. Delegate posts no comments and votes only to approve with zero findings. When it finds issues, it records a provisional `waiting` result in Argus (not an ADO vote) and offers to continue as Review for me in the same chat. That result does not change the current vote state or completed-review metrics.
 
 The plugin includes a baseline `pr-review` skill with the behavior Argus needs and a neutral review philosophy. No manual copy is needed. The plugin manager updates the skill with Argus. See [Upgrade](INSTALL.md#upgrade).

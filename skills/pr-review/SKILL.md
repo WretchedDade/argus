@@ -234,7 +234,11 @@ error no longer fails the whole job. Linked work item: #3310.
 ## Phase 2 — Record the verdict to Argus
 
 Record the verdict that was actually cast in ADO. If the reviewer cast no vote,
-or the PR was already completed, record nothing. The only exception is
+or the PR was already completed, record no verdict. If the review ends without
+a vote, run the kickoff's release command to clear its queued request. Do this
+when the reviewer stops or cancels the review, or a blocker ends it. Do not
+release while waiting for the reviewer's next turn. Report a failed release.
+The only exception is
 Delegate's provisional `waiting` result for findings. Send `"provisional":true`
 for that result. It leaves the current vote state and completed-review metrics
 unchanged. Never record that result for an already completed PR.
@@ -255,6 +259,9 @@ Invoke-RestMethod -Method Post -Uri <ingest-url> `
 - If the kickoff prompt's verdict command has a `token` field, send it unchanged.
   Argus refuses `approved` for a Delegate review without it. After releasing
   the token and continuing as Review for me, do not reuse the token.
+- Preserve the kickoff's `requestId` in verdict, provisional-result, and release
+  commands. Never use another review's request ID. Releasing a request records
+  no verdict and casts no vote.
 - If the POST fails (Argus is not running), tell the reviewer the verdict so they
   can record it by hand.
 

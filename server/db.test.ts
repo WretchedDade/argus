@@ -3,11 +3,113 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { ArgusStore } from "./db.ts";
 import { describe, it, vi, afterEach } from "vitest";
 
 describe("server/db", () => {
     afterEach(() => vi.useRealTimers());
+    it("allows only one host to queue and issue a Delegate token", async () => {
+        const dir = mkdtempSync(path.join(tmpdir(), "argus-queue-race-"));
+        const dbPath = path.join(dir, "argus.db");
+        const store = new ArgusStore(dbPath);
+        const canonical = "https://example.test/pr/1";
+        store.upsertPr({
+            canonical,
+            org: "o",
+            project: "p",
+            repo: "r",
+            number: 1,
+            title: "Synthetic review",
+            description: "",
+            author: "Author",
+            isVendor: false,
+            role: "reviewer",
+            teams: [],
+            isDraft: false,
+            lastCommitSha: "sha",
+            lastCommitAt: null,
+            prCreatedAt: null,
+            sourceBranch: null,
+            targetBranch: null,
+        });
+        store.close();
+        const workers: Worker[] = [];
+        try {
+            const results = [0, 1].map(
+                () =>
+                    new Promise<unknown>((resolve, reject) => {
+                        const worker = new Worker(
+                            `
+                    const { parentPort, workerData } = require("node:worker_threads");
+                    import(workerData.moduleUrl).then(({ ArgusStore }) => {
+                        const store = new ArgusStore(workerData.dbPath);
+                        parentPort.once("message", () => {
+                            const result = store.queueReview(workerData.canonical, "delegate");
+                            store.close();
+                            parentPort.postMessage(result);
+                            parentPort.close();
+                        });
+                        parentPort.postMessage("ready");
+                    });
+                `,
+                            {
+                                eval: true,
+                                workerData: {
+                                    moduleUrl: new URL(
+                                        "./db.ts",
+                                        import.meta.url,
+                                    ).href,
+                                    dbPath,
+                                    canonical,
+                                },
+                            },
+                        );
+                        workers.push(worker);
+                        worker.on("error", reject);
+                        worker.on("message", (result: unknown) => {
+                            if (result !== "ready") resolve(result);
+                        });
+                    }),
+            );
+            await Promise.all(
+                workers.map(
+                    (worker) =>
+                        new Promise<void>((resolve, reject) => {
+                            worker.once("message", () => resolve());
+                            worker.once("error", reject);
+                        }),
+                ),
+            );
+            for (const worker of workers) worker.postMessage("go");
+            const queued = await Promise.all(results);
+            assert.equal(queued.filter(Boolean).length, 1);
+            const db = new DatabaseSync(dbPath);
+            try {
+                assert.equal(
+                    db
+                        .prepare(
+                            "SELECT COUNT(*) AS n FROM automatic_review_tokens",
+                        )
+                        .get()?.n,
+                    1,
+                );
+                assert.equal(
+                    db
+                        .prepare(
+                            "SELECT COUNT(*) AS n FROM pr_events WHERE type = 'review_queued'",
+                        )
+                        .get()?.n,
+                    1,
+                );
+            } finally {
+                db.close();
+            }
+        } finally {
+            await Promise.all(workers.map((worker) => worker.terminate()));
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
     it("preserves reviews, ownership, leases, and token history", () => {
         const dir = mkdtempSync(path.join(tmpdir(), "argus-db-test-"));
         const store = new ArgusStore(path.join(dir, "argus.db"));

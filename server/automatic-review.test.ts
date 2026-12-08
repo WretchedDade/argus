@@ -16,9 +16,15 @@ describe("server/automatic-review", () => {
         } as Pr,
         "pr-review",
         "tok-123",
+        undefined,
+        "request-123",
     );
     it("sets delegate mode and includes the automatic review token", async () => {
         assert.match(prompt, /"token":"tok-123"/);
+        assert.equal(
+            [...prompt.matchAll(/"requestId":"request-123"/g)].length,
+            3,
+        );
         assert.match(
             prompt,
             /provisional-result command[^]*"provisional":true/,
@@ -71,6 +77,26 @@ describe("server/automatic-review", () => {
         assert.match(withMePrompt, /Review mode: with-me/);
         assert.match(withMePrompt, /\*\*Review with me\*\*/);
         assert.match(prompt, /\*\*Delegate\*\*/);
+    });
+    it("supplies request-scoped verdict and release commands for new and linked interactive reviews", () => {
+        for (const reviewSessionId of [null, "existing-session"]) {
+            const text = reviewPrompt(
+                {
+                    repo: "Example",
+                    number: 1,
+                    title: "Review",
+                    canonical: "https://example.test/pr/1",
+                    lane: "review",
+                    reviewSessionId,
+                } as Pr,
+                "pr-review",
+                undefined,
+                "request-1",
+            );
+            assert.match(text, /"requestId":"request-1"/);
+            assert.match(text, /release command[^]*"release":true/);
+            assert.match(text, /without a vote/);
+        }
     });
     it("uses the configured ingest port in every review mode", async () => {
         const customPr = {

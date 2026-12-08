@@ -109,6 +109,47 @@ describe("server/store/prs", () => {
         assert.equal(prs.listPrs(db, { includeClosed: true }).length, 2);
     });
 
+    it("keeps a later queue active after an old result or repeated release", () => {
+        const db = open();
+        prs.upsertPr(db, pr("a"));
+        const first = prs.queueReview(db, "a", "delegate");
+        assert.ok(first?.token);
+        assert.equal(prs.queueReview(db, "a", "delegate"), null);
+        prs.recordReview(db, "a", {
+            verdict: "waiting",
+            provisional: true,
+            requestId: first.requestId,
+        });
+        const second = prs.queueReview(db, "a", "with-me");
+        assert.ok(second);
+        for (let i = 0; i < 2; i++) {
+            const eventCount = events.listEvents(db, "a").length;
+            prs.releaseReview(db, "a", first.requestId);
+            assert.equal(events.listEvents(db, "a").length, eventCount);
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+        }
+        prs.recordReview(db, "a", {
+            verdict: "waiting",
+            requestId: first.requestId,
+        });
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+        const completed = prs.getPr(db, "a")?.reviewCount;
+        prs.releaseReview(db, "a", second.requestId);
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        assert.equal(prs.getPr(db, "a")?.reviewCount, completed);
+        const eventCount = events.listEvents(db, "a").length;
+        prs.releaseReview(db, "a", second.requestId);
+        assert.equal(events.listEvents(db, "a").length, eventCount);
+        const third = prs.queueReview(db, "a", "for-me");
+        assert.ok(third);
+        prs.recordReview(db, "a", {
+            verdict: "approved",
+            requestId: third.requestId,
+        });
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        db.close();
+    });
+
     it("repo scope archives out PRs, keeps named ones, and revives on change", () => {
         const db = open();
         prs.upsertPr(db, pr("t", { number: 1, repo: "x", role: "team" }));
