@@ -36,6 +36,11 @@ describe("server/automatic-review", () => {
         assert.match(prompt, /Review mode: delegate/);
         assert.match(prompt, /coordinate_with_creator: false/);
         assert.match(prompt, /kickoff\.mode: "autopilot"/);
+        assert.match(
+            prompt,
+            /If session creation ultimately fails, run the release command above in this parent session/,
+        );
+        assert.match(prompt, /Surface any release failure/);
         assert.doesNotMatch(prompt, /Lane:/);
         assert.doesNotMatch(
             prompt,
