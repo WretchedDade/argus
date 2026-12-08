@@ -70,6 +70,33 @@ describe("server/store/prs", () => {
         assert.equal(prs.findCanonicalByNumber(db, 99), null);
     });
 
+    it("derives queued reviews from events without changing votes or completed counts", () => {
+        const db = open();
+        prs.upsertPr(db, pr("a"));
+        prs.upsertPr(db, pr("b", { number: 2 }));
+        for (const outcome of [
+            "reviewed",
+            "review_provisional",
+            "review_queue_cleared",
+        ] as const) {
+            const completedCount = prs.getPr(db, "a")?.reviewCount;
+            events.appendEvent(db, "a", "review_queued", { mode: "for-me" });
+            prs.setReviewSession(db, "a", "session");
+            prs.upsertPr(db, pr("a", { title: "Refreshed title" }));
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+            assert.equal(
+                prs.listPrs(db).find((p) => p.canonical === "a")?.reviewQueued,
+                true,
+            );
+            assert.equal(prs.getPr(db, "b")?.reviewQueued, false);
+            assert.equal(prs.getPr(db, "a")?.reviewState, null);
+            assert.equal(prs.getPr(db, "a")?.reviewCount, completedCount);
+            events.appendEvent(db, "a", outcome, { verdict: "waiting" });
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        }
+        db.close();
+    });
+
     it("listPrs hides dismissed and closed PRs by default", () => {
         const db = open();
         prs.upsertPr(db, pr("a", { number: 1 }));

@@ -32,6 +32,8 @@ describe("server/routes/prs", () => {
                 store.recordReview(canonical, opts);
             },
             dispatch: async (message) => {
+                if (message.includes("Review mode:"))
+                    assert.equal(store.getPr(canonical)?.reviewQueued, true);
                 if (failDispatch) throw new Error("dispatch failed");
                 prompts.push(message);
             },
@@ -260,6 +262,15 @@ describe("server/routes/prs", () => {
                     200,
                 );
                 assert.equal(store.getPr(canonical)?.lane, lane);
+                assert.equal(store.getPr(canonical)?.reviewQueued, true);
+                const dispatchedCount: number = prompts.length;
+                assert.equal(
+                    (await post("/api/pr/review", { canonical, mode })).status,
+                    409,
+                );
+                assert.equal(prompts.length, dispatchedCount);
+                store.recordReview(canonical, { verdict: "waiting" });
+                assert.equal(store.getPr(canonical)?.reviewQueued, false);
                 assert.match(
                     prompts.at(-1) ?? "",
                     new RegExp(`Review mode: ${mode}`),
@@ -288,6 +299,7 @@ describe("server/routes/prs", () => {
                     ).status,
                     200,
                 );
+                assert.equal(store.getPr(canonical)?.reviewQueued, false);
             }
             failDispatch = true;
             assert.equal(
@@ -296,6 +308,7 @@ describe("server/routes/prs", () => {
                 500,
             );
             failDispatch = false;
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
             assert.equal(store.getPr(canonical)?.lane, "review");
             prompts.length = 0;
             const until = new Date(Date.now() + 60_000).toISOString();
@@ -510,6 +523,8 @@ describe("server/routes/prs", () => {
                 reReview: true,
             });
             assert.match(prompts.at(-1) ?? "", /Review mode: with-me/);
+            assert.equal(store.getPr(canonical)?.reviewQueued, true);
+            store.recordReview(canonical, { verdict: "waiting" });
             assert.equal(
                 (await post("/api/pr/review", { canonical, mode: "for-me" }))
                     .status,

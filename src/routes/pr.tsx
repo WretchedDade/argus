@@ -45,6 +45,12 @@ function eventLabel(e: PrEvent): string {
             return `State changed to ${String(p.state ?? "")}`;
         case "reviewed":
             return "Reviewed";
+        case "review_queued":
+            return "Review queued";
+        case "review_queue_cleared":
+            return p.reason === "dispatch_failed"
+                ? "Review request failed"
+                : "Review queue cleared";
         case "review_provisional":
             return "Delegate found issues; no vote cast";
         case "vote_changed": {

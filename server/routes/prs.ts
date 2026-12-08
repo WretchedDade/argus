@@ -112,12 +112,15 @@ export function prRoutes(ctx: ApiContext) {
                         { error: "canonical required / not found" },
                         400,
                     );
+                if (pr.reviewQueued)
+                    return c.json({ error: "Review already queued." }, 409);
                 const mode = body.mode;
                 const lane = mode === "for-me" ? "quick" : "review";
                 const token =
                     mode === "delegate"
                         ? ctx.store.issueAutomaticReviewToken(pr.canonical)
                         : null;
+                ctx.store.appendEvent(pr.canonical, "review_queued", { mode });
                 try {
                     await ctx.dispatch(
                         token
@@ -141,6 +144,13 @@ export function prRoutes(ctx: ApiContext) {
                             pr.canonical,
                             token,
                         );
+                    ctx.store.appendEvent(
+                        pr.canonical,
+                        "review_queue_cleared",
+                        {
+                            reason: "dispatch_failed",
+                        },
+                    );
                     throw error;
                 }
                 return c.json({ ok: true, reReview: !!pr.reviewSessionId });
@@ -172,6 +182,13 @@ export function prRoutes(ctx: ApiContext) {
                             body.canonical,
                             body.token,
                         );
+                    ctx.store.appendEvent(
+                        body.canonical,
+                        "review_queue_cleared",
+                        {
+                            reason: "released",
+                        },
+                    );
                 } else {
                     if (
                         !ctx.store.checkVerdictAllowed(

@@ -60,6 +60,14 @@ export interface ReviewStateMeta {
     anchor: string; // css var for color-mix
 }
 
+export function reviewStateMeta(
+    pr: Pick<Pr, "reviewState" | "reviewQueued">,
+): ReviewStateMeta {
+    return pr.reviewQueued
+        ? { label: "Queued", anchor: "--color-sky-500" }
+        : REVIEW_STATE_META[pr.reviewState ?? "needs"];
+}
+
 export const REVIEW_STATE_META: Record<PrReviewState, ReviewStateMeta> = {
     needs: { label: "Needs Review", anchor: "--color-teal-500" },
     covered: { label: "Covered", anchor: "--color-sky-500" },

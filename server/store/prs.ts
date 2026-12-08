@@ -77,6 +77,14 @@ const COVERED_AT_SQL = `(
     AND json_extract(e.payload, '$.to') = 'covered'
 )`;
 
+const REVIEW_QUEUED_SQL = `COALESCE((
+  SELECT e.type = 'review_queued' FROM pr_events e
+  WHERE e.canonical = p.canonical
+    AND (e.type IN ('review_queued', 'review_queue_cleared', 'review_provisional')
+      OR (e.type = 'reviewed' AND json_extract(e.payload, '$.verdict') IS NOT NULL))
+  ORDER BY e.id DESC LIMIT 1
+), 0)`;
+
 interface PrRow {
     canonical: string;
     org: string;
@@ -111,6 +119,7 @@ interface PrRow {
     added_at: string;
     updated_at: string;
     review_session_id: string | null;
+    review_queued: number;
     changed_files: number | null;
 }
 
@@ -149,6 +158,7 @@ function rowToPr(r: PrRow): Pr {
         addedAt: r.added_at,
         updatedAt: r.updated_at,
         reviewSessionId: r.review_session_id,
+        reviewQueued: !!r.review_queued,
         reviewedSha: r.reviewed_sha,
         reviewCount: r.review_count,
         coveredAt: r.covered_at ?? null,
@@ -241,7 +251,7 @@ export function getPr(db: DatabaseSync, canonical: string): Pr | null {
     clearExpiredSnoozes(db);
     const row = prep(
         db,
-        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at FROM prs p WHERE canonical = ?`,
+        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at, ${REVIEW_QUEUED_SQL} AS review_queued FROM prs p WHERE canonical = ?`,
     ).get(canonical) as PrRow | undefined;
     return row ? rowToPr(row) : null;
 }
@@ -272,7 +282,7 @@ export function listPrs(db: DatabaseSync, opts: ListOptions = {}): Pr[] {
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const rows = prep(
         db,
-        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at FROM prs p ${clause} ORDER BY updated_at DESC`,
+        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at, ${REVIEW_QUEUED_SQL} AS review_queued FROM prs p ${clause} ORDER BY updated_at DESC`,
     ).all() as unknown as PrRow[];
     return rows.map(rowToPr);
 }
