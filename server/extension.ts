@@ -141,6 +141,7 @@ function doRecordReview(
         sha?: string;
         sessionId?: string;
         provisional?: boolean;
+        requestId?: string;
     },
 ): void {
     store.recordReview(canonical, opts);
@@ -473,6 +474,7 @@ const session = await joinSession({
                                 description: "head commit sha reviewed",
                             },
                             sessionId: { type: "string" },
+                            requestId: { type: "string" },
                             provisional: {
                                 type: "boolean",
                                 description:
@@ -489,12 +491,14 @@ const session = await joinSession({
                             sha,
                             sessionId,
                             provisional,
+                            requestId,
                         } = (ctx.input ?? {}) as {
                             canonical?: string;
                             verdict?: string;
                             sha?: string;
                             sessionId?: string;
                             provisional?: boolean;
+                            requestId?: string;
                         };
                         if (!canonical) return { ok: false };
                         doRecordReview(canonical, {
@@ -502,6 +506,7 @@ const session = await joinSession({
                             sha,
                             sessionId,
                             provisional,
+                            requestId,
                         });
                         return { ok: true };
                     },

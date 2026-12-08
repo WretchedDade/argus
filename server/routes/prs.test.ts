@@ -32,6 +32,8 @@ describe("server/routes/prs", () => {
                 store.recordReview(canonical, opts);
             },
             dispatch: async (message) => {
+                if (message.includes("Review mode:"))
+                    assert.equal(store.getPr(canonical)?.reviewQueued, true);
                 if (failDispatch) throw new Error("dispatch failed");
                 prompts.push(message);
             },
@@ -260,6 +262,15 @@ describe("server/routes/prs", () => {
                     200,
                 );
                 assert.equal(store.getPr(canonical)?.lane, lane);
+                assert.equal(store.getPr(canonical)?.reviewQueued, true);
+                const dispatchedCount: number = prompts.length;
+                assert.equal(
+                    (await post("/api/pr/review", { canonical, mode })).status,
+                    409,
+                );
+                assert.equal(prompts.length, dispatchedCount);
+                store.recordReview(canonical, { verdict: "waiting" });
+                assert.equal(store.getPr(canonical)?.reviewQueued, false);
                 assert.match(
                     prompts.at(-1) ?? "",
                     new RegExp(`Review mode: ${mode}`),
@@ -278,16 +289,22 @@ describe("server/routes/prs", () => {
                     prompts.at(-1) ?? "",
                 )?.[1];
                 assert.ok(token);
+                const requestId = /"requestId":"([^"]+)"/.exec(
+                    prompts.at(-1) ?? "",
+                )?.[1];
+                assert.ok(requestId);
                 assert.equal(
                     (
                         await post("/api/pr/record-review", {
                             canonical,
                             token,
+                            requestId,
                             release: true,
                         })
                     ).status,
                     200,
                 );
+                assert.equal(store.getPr(canonical)?.reviewQueued, false);
             }
             failDispatch = true;
             assert.equal(
@@ -296,6 +313,7 @@ describe("server/routes/prs", () => {
                 500,
             );
             failDispatch = false;
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
             assert.equal(store.getPr(canonical)?.lane, "review");
             prompts.length = 0;
             const until = new Date(Date.now() + 60_000).toISOString();
@@ -472,16 +490,77 @@ describe("server/routes/prs", () => {
                 prompts.at(-1) ?? "",
             )?.[1];
             assert.ok(releaseToken);
+            const releaseRequestId = /"requestId":"([^"]+)"/.exec(
+                prompts.at(-1) ?? "",
+            )?.[1];
+            assert.ok(releaseRequestId);
             assert.equal((await verdict("approved")).status, 403);
             recorded.length = 0;
             const released = await post("/api/pr/record-review", {
                 canonical,
                 token: releaseToken,
+                requestId: releaseRequestId,
                 release: true,
             });
             assert.equal(released.status, 200);
             assert.equal(recorded.length, 0, "a release records no verdict");
             assert.equal((await verdict("approved")).status, 200);
+
+            // A completed Delegate release must not clear a later interactive request.
+            await post("/api/pr/review", { canonical, mode: "delegate" });
+            const oldPrompt = prompts.at(-1) ?? "";
+            const oldToken = /"token":"([^"]+)"/.exec(oldPrompt)?.[1];
+            const oldRequestId = /"requestId":"([^"]+)"/.exec(oldPrompt)?.[1];
+            assert.ok(oldToken && oldRequestId);
+            assert.equal(
+                (
+                    await post("/api/pr/record-review", {
+                        canonical,
+                        token: oldToken,
+                        requestId: oldRequestId,
+                        verdict: "waiting",
+                        provisional: true,
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
+            assert.equal(
+                (await post("/api/pr/review", { canonical, mode: "with-me" }))
+                    .status,
+                200,
+            );
+            const interactiveRequestId = /"requestId":"([^"]+)"/.exec(
+                prompts.at(-1) ?? "",
+            )?.[1];
+            assert.ok(interactiveRequestId);
+            for (let i = 0; i < 2; i++) {
+                assert.equal(
+                    (
+                        await post("/api/pr/record-review", {
+                            canonical,
+                            token: oldToken,
+                            requestId: oldRequestId,
+                            release: true,
+                        })
+                    ).status,
+                    200,
+                );
+                assert.equal(store.getPr(canonical)?.reviewQueued, true);
+            }
+            const completedCount = store.getPr(canonical)?.reviewCount;
+            assert.equal(
+                (
+                    await post("/api/pr/record-review", {
+                        canonical,
+                        requestId: interactiveRequestId,
+                        release: true,
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(store.getPr(canonical)?.reviewQueued, false);
+            assert.equal(store.getPr(canonical)?.reviewCount, completedCount);
 
             // A failed dispatch revokes its own token only.
             const keep = store.issueAutomaticReviewToken(canonical);
@@ -510,6 +589,8 @@ describe("server/routes/prs", () => {
                 reReview: true,
             });
             assert.match(prompts.at(-1) ?? "", /Review mode: with-me/);
+            assert.equal(store.getPr(canonical)?.reviewQueued, true);
+            store.recordReview(canonical, { verdict: "waiting" });
             assert.equal(
                 (await post("/api/pr/review", { canonical, mode: "for-me" }))
                     .status,

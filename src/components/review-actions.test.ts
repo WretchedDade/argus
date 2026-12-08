@@ -712,6 +712,30 @@ describe("src/components/review-actions", () => {
                 );
         }
     });
+    it("disables queued review actions and shows queued status in every card layout", () => {
+        for (const reviewSessionId of [null, "existing-session"]) {
+            const queuedPr = { ...pr, reviewQueued: true, reviewSessionId };
+            for (const renderQueued of [render, renderCard, renderDetailCard]) {
+                const html = renderQueued(queuedPr);
+                assert.match(html, /role="status"[^]*?>Queued</);
+                const buttons = [...html.matchAll(/<button\b[^]*?<\/button>/g)]
+                    .map(([button]) => button)
+                    .filter((button) =>
+                        />\s*(?:Review for me|Review with me|Delegate|Re-review)\s*</.test(
+                            button,
+                        ),
+                    );
+                assert.equal(buttons.length, reviewSessionId ? 1 : 3);
+                for (const button of buttons)
+                    assert.match(button, /disabled=""/);
+                assert.doesNotMatch(html, /aria-label="Refresh"[^>]*disabled/);
+            }
+            assert.match(
+                renderCard(queuedPr, { variant: "compact" }),
+                /aria-description="Review status: Queued"/,
+            );
+        }
+    });
     it("offers review actions independently of the stored lane", async () => {
         for (const lane of ["quick", "review"] as const) {
             for (const [reviewedSha, lastCommitSha, label] of [
@@ -774,6 +798,7 @@ describe("src/components/review-actions", () => {
             assert.equal(reviewButtons.length, 3);
             for (const button of reviewButtons) {
                 assert.match(button, /type="button"/);
+                assert.doesNotMatch(button, /disabled=""/);
                 assert.match(button, /mantine-Button-root/);
                 const descriptionId = /aria-describedby="([^"]+)"/.exec(
                     button,

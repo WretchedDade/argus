@@ -49,6 +49,18 @@ describe("shared/schemas/pr", () => {
         assert.deepEqual(PrSchema.parse(pr), pr);
     });
 
+    it("preserves queued review status and rejects non-boolean values", () => {
+        for (const reviewQueued of [false, true])
+            assert.equal(
+                PrSchema.parse({ ...pr, reviewQueued }).reviewQueued,
+                reviewQueued,
+            );
+        assert.equal(
+            PrSchema.safeParse({ ...pr, reviewQueued: "true" }).success,
+            false,
+        );
+    });
+
     it("PrSchema rejects a bad enum value and a missing field", () => {
         assert.equal(
             PrSchema.safeParse({ ...pr, lane: "other" }).success,

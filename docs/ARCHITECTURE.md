@@ -131,6 +131,15 @@ select the next review mode. Only starting an interactive review changes it.
 `waiting`. It appends a `review_provisional` event for Delegate findings without
 changing the review snapshot or completed-review metrics.
 
+Review requests check and append `review_queued`, and issue any Delegate token,
+in one `BEGIN IMMEDIATE` transaction before dispatch. PR responses derive
+`reviewQueued` from the latest queue and its matching result or release. Session links and ADO
+refreshes do not clear it. A verdict, provisional result, or
+`review_queue_cleared` event clears it. Dispatch failures and explicit releases
+append the clear event with the request ID. Repeated or old releases cannot
+clear a later request. Queued requests return 409 instead of dispatching again.
+No database migration is needed.
+
 ## Client
 
 The client is a single-page app in `src/`:

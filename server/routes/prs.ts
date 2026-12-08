@@ -114,10 +114,10 @@ export function prRoutes(ctx: ApiContext) {
                     );
                 const mode = body.mode;
                 const lane = mode === "for-me" ? "quick" : "review";
-                const token =
-                    mode === "delegate"
-                        ? ctx.store.issueAutomaticReviewToken(pr.canonical)
-                        : null;
+                const queued = ctx.store.queueReview(pr.canonical, mode);
+                if (!queued)
+                    return c.json({ error: "Review already queued." }, 409);
+                const { requestId, token } = queued;
                 try {
                     await ctx.dispatch(
                         token
@@ -126,11 +126,13 @@ export function prRoutes(ctx: ApiContext) {
                                   ctx.getConfig().reviewSkillName,
                                   token,
                                   ctx.getConfig().reviewModels,
+                                  requestId,
                               )
                             : reviewPrompt(
                                   { ...pr, lane },
                                   ctx.getConfig().reviewSkillName,
                                   ctx.getConfig().reviewModels,
+                                  requestId,
                               ),
                     );
                     if (mode !== "delegate")
@@ -141,6 +143,11 @@ export function prRoutes(ctx: ApiContext) {
                             pr.canonical,
                             token,
                         );
+                    ctx.store.releaseReview(
+                        pr.canonical,
+                        requestId,
+                        "dispatch_failed",
+                    );
                     throw error;
                 }
                 return c.json({ ok: true, reReview: !!pr.reviewSessionId });
@@ -157,6 +164,7 @@ export function prRoutes(ctx: ApiContext) {
                         token: z.string().optional(),
                         release: z.boolean().optional(),
                         provisional: z.boolean().optional(),
+                        requestId: z.string().optional(),
                     })
                     .refine(
                         (body) =>
@@ -172,6 +180,8 @@ export function prRoutes(ctx: ApiContext) {
                             body.canonical,
                             body.token,
                         );
+                    if (body.requestId)
+                        ctx.store.releaseReview(body.canonical, body.requestId);
                 } else {
                     if (
                         !ctx.store.checkVerdictAllowed(
@@ -191,6 +201,7 @@ export function prRoutes(ctx: ApiContext) {
                         sha: body.sha,
                         sessionId: body.sessionId,
                         provisional: body.provisional,
+                        requestId: body.requestId,
                     });
                 }
                 return c.json({ ok: true });

@@ -70,6 +70,33 @@ describe("server/store/prs", () => {
         assert.equal(prs.findCanonicalByNumber(db, 99), null);
     });
 
+    it("derives queued reviews from events without changing votes or completed counts", () => {
+        const db = open();
+        prs.upsertPr(db, pr("a"));
+        prs.upsertPr(db, pr("b", { number: 2 }));
+        for (const outcome of [
+            "reviewed",
+            "review_provisional",
+            "review_queue_cleared",
+        ] as const) {
+            const completedCount = prs.getPr(db, "a")?.reviewCount;
+            events.appendEvent(db, "a", "review_queued", { mode: "for-me" });
+            prs.setReviewSession(db, "a", "session");
+            prs.upsertPr(db, pr("a", { title: "Refreshed title" }));
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+            assert.equal(
+                prs.listPrs(db).find((p) => p.canonical === "a")?.reviewQueued,
+                true,
+            );
+            assert.equal(prs.getPr(db, "b")?.reviewQueued, false);
+            assert.equal(prs.getPr(db, "a")?.reviewState, null);
+            assert.equal(prs.getPr(db, "a")?.reviewCount, completedCount);
+            events.appendEvent(db, "a", outcome, { verdict: "waiting" });
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        }
+        db.close();
+    });
+
     it("listPrs hides dismissed and closed PRs by default", () => {
         const db = open();
         prs.upsertPr(db, pr("a", { number: 1 }));
@@ -80,6 +107,47 @@ describe("server/store/prs", () => {
             ["a"],
         );
         assert.equal(prs.listPrs(db, { includeClosed: true }).length, 2);
+    });
+
+    it("keeps a later queue active after an old result or repeated release", () => {
+        const db = open();
+        prs.upsertPr(db, pr("a"));
+        const first = prs.queueReview(db, "a", "delegate");
+        assert.ok(first?.token);
+        assert.equal(prs.queueReview(db, "a", "delegate"), null);
+        prs.recordReview(db, "a", {
+            verdict: "waiting",
+            provisional: true,
+            requestId: first.requestId,
+        });
+        const second = prs.queueReview(db, "a", "with-me");
+        assert.ok(second);
+        for (let i = 0; i < 2; i++) {
+            const eventCount = events.listEvents(db, "a").length;
+            prs.releaseReview(db, "a", first.requestId);
+            assert.equal(events.listEvents(db, "a").length, eventCount);
+            assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+        }
+        prs.recordReview(db, "a", {
+            verdict: "waiting",
+            requestId: first.requestId,
+        });
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, true);
+        const completed = prs.getPr(db, "a")?.reviewCount;
+        prs.releaseReview(db, "a", second.requestId);
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        assert.equal(prs.getPr(db, "a")?.reviewCount, completed);
+        const eventCount = events.listEvents(db, "a").length;
+        prs.releaseReview(db, "a", second.requestId);
+        assert.equal(events.listEvents(db, "a").length, eventCount);
+        const third = prs.queueReview(db, "a", "for-me");
+        assert.ok(third);
+        prs.recordReview(db, "a", {
+            verdict: "approved",
+            requestId: third.requestId,
+        });
+        assert.equal(prs.getPr(db, "a")?.reviewQueued, false);
+        db.close();
     });
 
     it("repo scope archives out PRs, keeps named ones, and revives on change", () => {

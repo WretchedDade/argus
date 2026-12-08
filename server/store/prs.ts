@@ -19,6 +19,7 @@ import { isVendorName } from "../ado/normalize.ts";
 import { appendEvent } from "./events.ts";
 import { prep } from "./prep.ts";
 import { getSetting, setSetting } from "./settings.ts";
+import type { ReviewActionMode } from "#shared/schemas/pr";
 
 const b = (v: boolean): number => (v ? 1 : 0);
 const AUTOMATIC_TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
@@ -77,6 +78,21 @@ const COVERED_AT_SQL = `(
     AND json_extract(e.payload, '$.to') = 'covered'
 )`;
 
+const REVIEW_QUEUED_SQL = `EXISTS (
+  SELECT 1 FROM pr_events q
+  WHERE q.canonical = p.canonical AND q.type = 'review_queued'
+    AND q.id = (SELECT MAX(n.id) FROM pr_events n
+      WHERE n.canonical = p.canonical AND n.type = 'review_queued')
+    AND NOT EXISTS (
+      SELECT 1 FROM pr_events e
+      WHERE e.canonical = q.canonical AND e.id > q.id
+        AND (e.type IN ('review_queue_cleared', 'review_provisional')
+          OR (e.type = 'reviewed' AND json_extract(e.payload, '$.verdict') IS NOT NULL))
+        AND (json_extract(e.payload, '$.requestId') IS json_extract(q.payload, '$.requestId')
+          OR (e.type != 'review_queue_cleared' AND json_extract(e.payload, '$.requestId') IS NULL))
+    )
+)`;
+
 interface PrRow {
     canonical: string;
     org: string;
@@ -111,6 +127,7 @@ interface PrRow {
     added_at: string;
     updated_at: string;
     review_session_id: string | null;
+    review_queued: number;
     changed_files: number | null;
 }
 
@@ -149,6 +166,7 @@ function rowToPr(r: PrRow): Pr {
         addedAt: r.added_at,
         updatedAt: r.updated_at,
         reviewSessionId: r.review_session_id,
+        reviewQueued: !!r.review_queued,
         reviewedSha: r.reviewed_sha,
         reviewCount: r.review_count,
         coveredAt: r.covered_at ?? null,
@@ -241,7 +259,7 @@ export function getPr(db: DatabaseSync, canonical: string): Pr | null {
     clearExpiredSnoozes(db);
     const row = prep(
         db,
-        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at FROM prs p WHERE canonical = ?`,
+        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at, ${REVIEW_QUEUED_SQL} AS review_queued FROM prs p WHERE canonical = ?`,
     ).get(canonical) as PrRow | undefined;
     return row ? rowToPr(row) : null;
 }
@@ -272,7 +290,7 @@ export function listPrs(db: DatabaseSync, opts: ListOptions = {}): Pr[] {
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const rows = prep(
         db,
-        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at FROM prs p ${clause} ORDER BY updated_at DESC`,
+        `SELECT p.*, ${REVIEW_COUNT_SQL} AS review_count, ${COVERED_AT_SQL} AS covered_at, ${REVIEW_QUEUED_SQL} AS review_queued FROM prs p ${clause} ORDER BY updated_at DESC`,
     ).all() as unknown as PrRow[];
     return rows.map(rowToPr);
 }
@@ -988,6 +1006,67 @@ export function removePr(db: DatabaseSync, canonical: string): void {
     prep(db, "DELETE FROM prs WHERE canonical = ?").run(canonical);
 }
 
+export function queueReview(
+    db: DatabaseSync,
+    canonical: string,
+    mode: ReviewActionMode,
+): { requestId: string; token: string | null } | null {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+        const pr = getPr(db, canonical);
+        if (!pr || pr.reviewQueued) {
+            db.exec("COMMIT");
+            return null;
+        }
+        const requestId = randomUUID();
+        const token =
+            mode === "delegate"
+                ? issueAutomaticReviewToken(db, canonical)
+                : null;
+        appendEvent(db, canonical, "review_queued", { mode, requestId });
+        db.exec("COMMIT");
+        return { requestId, token };
+    } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+export function releaseReview(
+    db: DatabaseSync,
+    canonical: string,
+    requestId: string,
+    reason = "released",
+): void {
+    prep(
+        db,
+        `
+        INSERT INTO pr_events (canonical, ts, type, payload)
+        SELECT ?, ?, 'review_queue_cleared', ?
+        WHERE EXISTS (
+            SELECT 1 FROM pr_events q
+            WHERE q.canonical = ? AND q.type = 'review_queued'
+              AND json_extract(q.payload, '$.requestId') = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM pr_events e
+                WHERE e.canonical = q.canonical AND e.id > q.id
+                  AND (e.type IN ('review_queue_cleared', 'review_provisional')
+                    OR (e.type = 'reviewed' AND json_extract(e.payload, '$.verdict') IS NOT NULL))
+                  AND (json_extract(e.payload, '$.requestId') = ?
+                    OR (e.type != 'review_queue_cleared' AND json_extract(e.payload, '$.requestId') IS NULL))
+              )
+        )
+    `,
+    ).run(
+        canonical,
+        now(),
+        JSON.stringify({ requestId, reason }),
+        canonical,
+        requestId,
+        requestId,
+    );
+}
+
 // Issue a one-time token for an automatic review. Overlapping reviews of one
 // PR each keep their own token.
 export function issueAutomaticReviewToken(
@@ -1058,6 +1137,7 @@ export function recordReview(
         sha?: string;
         sessionId?: string;
         provisional?: boolean;
+        requestId?: string;
     },
 ): void {
     if (opts.provisional) {
@@ -1067,6 +1147,7 @@ export function recordReview(
             verdict: opts.verdict,
             sha: opts.sha ?? null,
             sessionId: opts.sessionId ?? null,
+            requestId: opts.requestId ?? null,
         });
         return;
     }
@@ -1128,6 +1209,7 @@ export function recordReview(
         verdict: opts.verdict ?? null,
         sha: opts.sha ?? null,
         sessionId: opts.sessionId ?? null,
+        requestId: opts.requestId ?? null,
     });
 }
 

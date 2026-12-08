@@ -76,6 +76,7 @@ export const PrSchema = z.object({
     addedAt: z.string(),
     updatedAt: z.string(),
     reviewSessionId: z.string().nullable(),
+    reviewQueued: z.boolean().optional(),
     reviewedSha: z.string().nullable(),
     reviewCount: z.number(),
     coveredAt: z.string().nullable(),

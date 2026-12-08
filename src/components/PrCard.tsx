@@ -45,7 +45,7 @@ import {
     voteLabel,
 } from "../lib/format";
 import { teamAnchor } from "../lib/teamColor";
-import { isSnoozed, REVIEW_STATE_META } from "../lib/triage";
+import { isSnoozed, reviewStateMeta } from "../lib/triage";
 import { pushToast } from "../lib/toast";
 import { usePending } from "../lib/usePending";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -383,15 +383,18 @@ export function ActionBar({ pr }: { pr: Pr }) {
         pr.reviewedSha !== pr.lastCommitSha;
     const reviewReq = useMutation({
         mutationFn: (mode: ReviewActionMode) => api.review(pr.canonical, mode),
-        onSuccess: (_data, mode) => {
+        onSuccess: async (_data, mode) => {
             pushToast(
-                mode === "delegate" ? "Delegate requested" : "Review requested",
+                mode === "delegate" ? "Delegate queued" : "Review queued",
             );
-            void qc.invalidateQueries({ queryKey: ["prs"] });
-            void qc.invalidateQueries({ queryKey: ["pr", pr.canonical] });
+            await Promise.all([
+                qc.invalidateQueries({ queryKey: ["prs"] }),
+                qc.invalidateQueries({ queryKey: ["pr", pr.canonical] }),
+            ]);
         },
         onError: () => pushToast("Couldn't start review", "error"),
     });
+    const reviewDisabled = reviewReq.isPending || !!pr.reviewQueued;
 
     const markOutOfScope = () =>
         scope.run(async () => {
@@ -407,6 +410,11 @@ export function ActionBar({ pr }: { pr: Pr }) {
 
     return (
         <Group gap="xs">
+            {pr.reviewQueued && (
+                <Badge role="status" variant="light" color="gray">
+                    Queued
+                </Badge>
+            )}
             {pr.reviewSessionId ? (
                 <Tip
                     label={`Run ${reviewMode === "for-me" ? "Review for me" : "Review with me"} again in the existing review session.`}
@@ -418,7 +426,7 @@ export function ActionBar({ pr }: { pr: Pr }) {
                         variant="filled"
                         leftSection={<RotateCcw size={12} />}
                         type="button"
-                        disabled={reviewReq.isPending}
+                        disabled={reviewDisabled}
                         loading={reviewReq.isPending}
                         onClick={(e) => {
                             swallow(e);
@@ -439,7 +447,7 @@ export function ActionBar({ pr }: { pr: Pr }) {
                             className="shrink-0"
                             variant="filled"
                             type="button"
-                            disabled={reviewReq.isPending}
+                            disabled={reviewDisabled}
                             loading={
                                 reviewReq.isPending &&
                                 reviewReq.variables === "for-me"
@@ -462,7 +470,7 @@ export function ActionBar({ pr }: { pr: Pr }) {
                             className="shrink-0"
                             variant="default"
                             type="button"
-                            disabled={reviewReq.isPending}
+                            disabled={reviewDisabled}
                             loading={
                                 reviewReq.isPending &&
                                 reviewReq.variables === "with-me"
@@ -485,7 +493,7 @@ export function ActionBar({ pr }: { pr: Pr }) {
                             variant="default"
                             leftSection={<Bot size={12} />}
                             type="button"
-                            disabled={reviewReq.isPending}
+                            disabled={reviewDisabled}
                             loading={
                                 reviewReq.isPending &&
                                 reviewReq.variables === "delegate"
@@ -629,7 +637,7 @@ function ReviewHistory({
     pr: Pr;
     withState?: boolean;
 }) {
-    const meta = REVIEW_STATE_META[pr.reviewState ?? "needs"];
+    const meta = reviewStateMeta(pr);
     const countLabel = `${pr.reviewCount} review${pr.reviewCount === 1 ? "" : "s"}`;
     return (
         <Popover
@@ -707,7 +715,7 @@ function CompactPrCard({ pr, labels, onRestore }: PrCardProps) {
     const [expanded, setExpanded] = useState(false);
     const [focusExpand, setFocusExpand] = useState(false);
     const restore = usePending();
-    const meta = REVIEW_STATE_META[pr.reviewState ?? "needs"];
+    const meta = reviewStateMeta(pr);
     const anchor = pr.isDraft ? "--mantine-color-gray-6" : meta.anchor;
 
     if (expanded) {
